@@ -1,14 +1,14 @@
-import { useState, useRef, useEffect } from 'react'
+import { useState, useRef } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import { 
-  ArrowRight, Check, Download, Sparkles, Briefcase, AlertCircle, 
+  ArrowRight, Check, Download, Sparkles, Briefcase,
   FileText, AlertTriangle, ShieldCheck, Users, Layers, Zap, 
   Cpu, Key, Settings2, XCircle, Terminal, Eye, Lock, Trash2 
 } from 'lucide-react'
+import type { LucideIcon } from 'lucide-react'
 import html2canvas from 'html2canvas'
-
-// --- 定数設定 ---
-const GEMINI_MODEL = 'gemini-2.5-flash-lite';
+import { AI_PROVIDERS, generateJson, getAIProvider } from './ai'
+import type { AIProvider } from './ai'
 
 const SYSTEM_PROMPT = `
 You are an expert Project Manager.
@@ -27,7 +27,7 @@ type Mode = 'standard' | 'ai';
 type SkillCategory = {
   label: string;
   text: string;
-  icon: any;
+  icon: LucideIcon;
   color: string;
   bg: string;
   isError?: boolean;
@@ -39,12 +39,67 @@ type DebugLog = {
   response: string;
 };
 
-// アイコンマップ
-const ICON_MAP: Record<string, any> = {
-  AlertTriangle, Users, FileText, ShieldCheck, Layers, Zap, Briefcase, AlertCircle
+const ICON_MAP = {
+  AlertTriangle, Users, FileText, ShieldCheck, Layers, Zap, Briefcase
 };
 
-// --- スタンダードモード（辞書ロジック） ---
+type AIResult = {
+  label: string;
+  text: string;
+  iconKey: keyof typeof ICON_MAP;
+};
+
+const RESULT_SCHEMA: Record<string, unknown> = {
+  type: 'object',
+  properties: {
+    label: { type: 'string' },
+    text: { type: 'string' },
+    iconKey: { type: 'string', enum: Object.keys(ICON_MAP) }
+  },
+  required: ['label', 'text', 'iconKey'],
+  additionalProperties: false
+};
+
+const INVALID_AI_RESPONSE = 'Invalid AI response.';
+const API_KEY_STORAGE_PREFIX = 'gov_pm_api_key_';
+
+// Validate the complete response before using generated values in the result card.
+const parseAIResult = (value: unknown): AIResult => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error(INVALID_AI_RESPONSE);
+  }
+  const fields = value as Record<string, unknown>;
+  if (
+    Object.keys(fields).length !== 3 ||
+    !Object.keys(fields).every(key => ['label', 'text', 'iconKey'].includes(key)) ||
+    typeof fields.label !== 'string' || !fields.label.trim() ||
+    typeof fields.text !== 'string' || !fields.text.trim() ||
+    typeof fields.iconKey !== 'string' || !Object.hasOwn(ICON_MAP, fields.iconKey)
+  ) {
+    throw new Error(INVALID_AI_RESPONSE);
+  }
+  return {
+    label: fields.label.trim(),
+    text: fields.text.trim(),
+    iconKey: fields.iconKey as AIResult['iconKey']
+  };
+};
+
+// Each provider has its own credential; changing the selection never reuses another key.
+const loadApiKeys = (): Record<AIProvider, string> => {
+  const keys: Record<AIProvider, string> = { openai: '', gemini: '', anthropic: '' };
+  try {
+    for (const provider of AI_PROVIDERS) {
+      keys[provider.id] = sessionStorage.getItem(`${API_KEY_STORAGE_PREFIX}${provider.id}`) ?? '';
+    }
+    if (!keys.gemini) keys.gemini = sessionStorage.getItem('gemini_api_key') ?? '';
+  } catch {
+    // Keys remain usable in memory when the browser blocks session storage.
+  }
+  return keys;
+};
+
+// Standard mode matches local keywords without calling an external API.
 const analyzeTextStandard = (inputText: string): SkillCategory => {
   const text = inputText.trim().toLowerCase();
   
@@ -72,56 +127,50 @@ const analyzeTextStandard = (inputText: string): SkillCategory => {
   };
 };
 
-// --- AIモード（API呼び出し） ---
-const callGeminiAPI = async (text: string, apiKey: string): Promise<{ result: SkillCategory, log: DebugLog }> => {
+// AI mode sends each task directly to the selected provider with that provider's key.
+const callAIAPI = async (text: string, provider: AIProvider, apiKey: string): Promise<{ result: SkillCategory, log: DebugLog }> => {
   try {
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${apiKey}`;
-    
-    const response = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        system_instruction: { parts: [{ text: SYSTEM_PROMPT }] },
-        contents: [ { parts: [{ text: text }] } ]
-      })
+    const response = await generateJson({
+      provider,
+      apiKey: apiKey.trim(),
+      systemPrompt: SYSTEM_PROMPT,
+      input: text,
+      schema: RESULT_SCHEMA,
+      schemaName: 'pm_skill',
+      maxOutputTokens: 2048
     });
-
-    const data = await response.json();
-
-    if (data.error) throw new Error(data.error.message || 'API Error');
-    
-    const content = data.candidates?.[0]?.content?.parts?.[0]?.text;
-    if (!content) throw new Error("No content generated");
-
-    const cleanJson = content.replace(/```json/g, '').replace(/```/g, '').trim();
-    const parsed = JSON.parse(cleanJson);
+    const parsed = parseAIResult(response);
 
     return {
       result: {
         label: parsed.label,
         text: parsed.text,
-        icon: ICON_MAP[parsed.iconKey] || Briefcase,
+        icon: ICON_MAP[parsed.iconKey],
         color: 'text-indigo-600',
         bg: 'bg-indigo-50'
       },
       log: {
         prompt: SYSTEM_PROMPT,
         input: text,
-        response: cleanJson
+        response: JSON.stringify(parsed, null, 2)
       }
     };
 
-  } catch (e: any) {
+  } catch (error: unknown) {
+    // The transport supplies safe status and timeout messages without provider error bodies.
+    const message = error instanceof Error && error.message === INVALID_AI_RESPONSE
+      ? 'AIの応答形式を確認できませんでした。もう一度お試しください。'
+      : `AI処理に失敗しました。${error instanceof Error ? error.message : 'APIキーとサービスの利用状況を確認してください。'}`;
     return {
       result: {
         label: 'API Error',
-        text: `接続失敗: ${e.message}`,
+        text: message,
         icon: XCircle,
         color: 'text-red-500',
         bg: 'bg-red-50',
         isError: true
       },
-      log: { prompt: SYSTEM_PROMPT, input: text, response: JSON.stringify(e.message) }
+      log: { prompt: SYSTEM_PROMPT, input: text, response: JSON.stringify({ error: message }) }
     };
   }
 };
@@ -129,7 +178,8 @@ const callGeminiAPI = async (text: string, apiKey: string): Promise<{ result: Sk
 export default function App() {
   const [step, setStep] = useState(0);
   const [mode, setMode] = useState<Mode>('standard');
-  const [apiKey, setApiKey] = useState('');
+  const [provider, setProvider] = useState<AIProvider>('gemini');
+  const [apiKeys, setApiKeys] = useState<Record<AIProvider, string>>(loadApiKeys);
   const [inputs, setInputs] = useState<string[]>([]);
   const [currentInput, setCurrentInput] = useState('');
   const [aiResults, setAiResults] = useState<SkillCategory[]>([]);
@@ -137,46 +187,45 @@ export default function App() {
   const [isProcessing, setIsProcessing] = useState(false);
   const [showDebug, setShowDebug] = useState(false);
   const resultRef = useRef<HTMLDivElement>(null);
-
-  // 初期化時にセッションストレージからキーを読み込む
-  useEffect(() => {
-    const savedKey = sessionStorage.getItem('gemini_api_key');
-    if (savedKey) setApiKey(savedKey);
-  }, []);
+  const selectedProvider = getAIProvider(provider);
+  const apiKey = apiKeys[provider];
 
   const saveApiKey = (key: string) => {
-    setApiKey(key);
-    sessionStorage.setItem('gemini_api_key', key);
+    setApiKeys(current => ({ ...current, [provider]: key }));
+    try {
+      const storageKey = `${API_KEY_STORAGE_PREFIX}${provider}`;
+      if (key) sessionStorage.setItem(storageKey, key);
+      else sessionStorage.removeItem(storageKey);
+      if (provider === 'gemini') sessionStorage.removeItem('gemini_api_key');
+    } catch {
+      // A blocked session store does not prevent use of the current in-memory key.
+    }
   };
 
-  // キー削除（共用PC用）
-  const clearApiKey = () => {
-    setApiKey('');
-    sessionStorage.removeItem('gemini_api_key');
-  };
+  const clearApiKey = () => saveApiKey('');
 
   const addInput = () => {
-    if (!currentInput.trim()) return;
+    if (isProcessing || !currentInput.trim()) return;
     setInputs([...inputs, currentInput]);
     setCurrentInput('');
   };
 
   const processTranslation = async () => {
+    if (isProcessing || inputs.length === 0 || (mode === 'ai' && !apiKey.trim())) return;
     setIsProcessing(true);
     setDebugLogs([]);
-    
-    if (mode === 'standard') {
-      const results = inputs.map(input => analyzeTextStandard(input));
-      setAiResults(results);
-    } else {
-      const promises = inputs.map(input => callGeminiAPI(input, apiKey));
-      const rawResults = await Promise.all(promises);
-      setAiResults(rawResults.map(r => r.result));
-      setDebugLogs(rawResults.map(r => r.log));
+    try {
+      if (mode === 'standard') {
+        setAiResults(inputs.map(input => analyzeTextStandard(input)));
+      } else {
+        const rawResults = await Promise.all(inputs.map(input => callAIAPI(input, provider, apiKey)));
+        setAiResults(rawResults.map(result => result.result));
+        setDebugLogs(rawResults.map(result => result.log));
+      }
+      setStep(2);
+    } finally {
+      setIsProcessing(false);
     }
-    
-    setStep(2);
-    setIsProcessing(false);
   };
 
   const handleDownload = async () => {
@@ -253,20 +302,37 @@ export default function App() {
                       </div>
                       <div className="text-xs leading-relaxed text-indigo-900">
                         <span className="font-bold block mb-1 text-sm">AIがあなたの仕事を「解釈」します</span>
-                        入力された業務内容（文脈）をGemini AIが読み解き、最も適切なPMBOK（プロジェクト管理知識体系）の用語へ高度に変換します。
+                        入力された業務内容（文脈）を{selectedProvider.name}が読み解き、適切なPMBOK（プロジェクト管理知識体系）の用語へ変換します。
                       </div>
                     </div>
 
                     <div className="space-y-2">
-                      <label className="text-xs font-bold text-slate-500 ml-1 flex items-center gap-1">
-                        <Key size={12} /> Google Gemini API Keyを設定してください
+                      <label htmlFor="ai-provider" className="text-xs font-bold text-slate-500 ml-1 block">AIサービス</label>
+                      <select
+                        id="ai-provider"
+                        value={provider}
+                        onChange={(event) => setProvider(event.target.value as AIProvider)}
+                        className="w-full bg-white border border-indigo-200 rounded-xl px-4 py-3 text-sm focus:ring-2 focus:ring-indigo-500 outline-none"
+                      >
+                        {AI_PROVIDERS.map(option => (
+                          <option key={option.id} value={option.id}>{option.name} — {option.modelLabel}</option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="space-y-2">
+                      <label htmlFor="ai-api-key" className="text-xs font-bold text-slate-500 ml-1 flex items-center gap-1">
+                        <Key size={12} /> LLM APIキー
                       </label>
                       <div className="flex gap-2">
                         <input 
+                          id="ai-api-key"
                           type="password" 
                           value={apiKey}
                           onChange={(e) => saveApiKey(e.target.value)}
-                          placeholder="AI Studio Keyを入力..."
+                          placeholder="選択した事業者のAPIキーを入力"
+                          autoComplete="off"
+                          spellCheck={false}
                           className="flex-1 bg-white border border-indigo-200 rounded-xl px-4 py-3 text-sm focus:ring-2 focus:ring-indigo-500 outline-none transition-shadow"
                         />
                         {apiKey && (
@@ -274,6 +340,7 @@ export default function App() {
                             onClick={clearApiKey}
                             className="bg-white text-red-500 border border-red-100 hover:bg-red-50 rounded-xl px-3 py-2 flex items-center justify-center transition-colors shadow-sm"
                             title="キー情報を削除"
+                            aria-label="LLM APIキーを削除"
                           >
                             <Trash2 size={18} />
                           </button>
@@ -281,7 +348,7 @@ export default function App() {
                       </div>
                       {/* 共用PC向けの注意書き */}
                       <p className="text-[10px] text-red-500 font-bold flex items-center gap-1 ml-1">
-                        ⚠️ 共用PCの方は、使用後に必ず削除ボタンでキーを消去してください。
+                        ⚠️ キーはサービス別に一時保存されます。共用PCでは使用した各サービスのキーを削除してください。
                       </p>
                     </div>
 
@@ -290,13 +357,13 @@ export default function App() {
                       <div className="flex gap-2 items-start bg-white/60 p-2 rounded-lg border border-indigo-100/50">
                         <Lock size={14} className="text-green-600 mt-0.5 shrink-0" />
                         <p className="text-[10px] text-slate-500 leading-tight">
-                          <span className="font-bold text-slate-700">高セキュリティ:</span> 入力データとAPIキーは、あなたのブラウザからGoogleへ直接送信されます。当アプリのサーバーは経由・保存しません。
+                          <span className="font-bold text-slate-700">送信先:</span> 入力データとAPIキーは、あなたのブラウザから選択したAIサービスへ直接送信されます。当アプリのサーバーは経由しません。
                         </p>
                       </div>
                       <div className="flex gap-2 items-start bg-white/60 p-2 rounded-lg border border-indigo-100/50">
                         <Zap size={14} className="text-yellow-600 mt-0.5 shrink-0" />
                         <p className="text-[10px] text-slate-500 leading-tight">
-                          <span className="font-bold text-slate-700">最適化モデル:</span> コストパフォーマンスと応答速度に優れたモデル <code>{GEMINI_MODEL}</code> を使用します。
+                          <span className="font-bold text-slate-700">使用モデル:</span> コストと応答速度を考慮した {selectedProvider.modelLabel}（<code>{selectedProvider.model}</code>）を使用します。
                         </p>
                       </div>
                     </div>
@@ -307,7 +374,7 @@ export default function App() {
 
             <button
               onClick={() => setStep(1)}
-              disabled={mode === 'ai' && !apiKey}
+              disabled={mode === 'ai' && !apiKey.trim()}
               className={`w-full py-4 rounded-2xl font-bold shadow-xl flex items-center justify-center gap-3 transition-all hover:scale-[1.02] active:scale-[0.98] ${mode === 'ai' ? 'bg-indigo-600 hover:bg-indigo-700 text-white disabled:bg-slate-200 disabled:text-slate-400' : 'bg-slate-900 hover:bg-slate-800 text-white'}`}
             >
               {mode === 'ai' ? 'AIモードで開始' : 'スタンダードで開始'} <ArrowRight size={20} />
@@ -333,7 +400,7 @@ export default function App() {
               </div>
               <div className={`text-[10px] font-bold px-2 py-1 rounded-full flex items-center gap-1 ${mode === 'ai' ? 'bg-indigo-100 text-indigo-600' : 'bg-slate-100 text-slate-600'}`}>
                 {mode === 'ai' ? <Cpu size={12}/> : <Zap size={12}/>}
-                {mode === 'ai' ? 'Gemini Mode' : 'Standard'}
+                {mode === 'ai' ? `${selectedProvider.name} Mode` : 'Standard'}
               </div>
             </div>
 
@@ -358,12 +425,13 @@ export default function App() {
               <input
                 type="text"
                 value={currentInput}
+                disabled={isProcessing}
                 onChange={(e) => setCurrentInput(e.target.value)}
                 onKeyDown={(e) => e.key === 'Enter' && addInput()}
                 placeholder="例：クレーム電話対応、資料作成..."
                 className="flex-1 p-4 rounded-2xl bg-white border border-slate-200 focus:outline-none focus:ring-2 focus:ring-slate-400 shadow-sm text-sm"
               />
-              <button onClick={addInput} disabled={!currentInput.trim()} className="bg-slate-800 disabled:bg-slate-200 text-white p-4 rounded-2xl shadow-md transition-colors">
+              <button onClick={addInput} disabled={isProcessing || !currentInput.trim()} className="bg-slate-800 disabled:bg-slate-200 text-white p-4 rounded-2xl shadow-md transition-colors" aria-label="業務を追加">
                 <Check />
               </button>
             </div>
@@ -398,7 +466,7 @@ export default function App() {
                 </div>
                 {mode === 'ai' && (
                    <div className="bg-indigo-100 text-indigo-700 text-[10px] font-bold px-2 py-1 rounded-md self-start flex items-center gap-1">
-                     <Cpu size={10} /> Powered by Gemini
+                     <Cpu size={10} /> Powered by {selectedProvider.name}
                    </div>
                 )}
               </div>
