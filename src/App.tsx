@@ -9,6 +9,7 @@ import type { LucideIcon } from 'lucide-react'
 import html2canvas from 'html2canvas'
 import { AI_PROVIDERS, generateJson, getAIProvider } from './ai'
 import type { AIProvider } from './ai'
+import { initializeApiKeys } from './apiKeys'
 
 const SYSTEM_PROMPT = `
 You are an expert Project Manager.
@@ -61,7 +62,6 @@ const RESULT_SCHEMA: Record<string, unknown> = {
 };
 
 const INVALID_AI_RESPONSE = 'Invalid AI response.';
-const API_KEY_STORAGE_PREFIX = 'gov_pm_api_key_';
 
 // Validate the complete response before using generated values in the result card.
 const parseAIResult = (value: unknown): AIResult => {
@@ -83,20 +83,6 @@ const parseAIResult = (value: unknown): AIResult => {
     text: fields.text.trim(),
     iconKey: fields.iconKey as AIResult['iconKey']
   };
-};
-
-// Each provider has its own credential; changing the selection never reuses another key.
-const loadApiKeys = (): Record<AIProvider, string> => {
-  const keys: Record<AIProvider, string> = { openai: '', gemini: '', anthropic: '' };
-  try {
-    for (const provider of AI_PROVIDERS) {
-      keys[provider.id] = sessionStorage.getItem(`${API_KEY_STORAGE_PREFIX}${provider.id}`) ?? '';
-    }
-    if (!keys.gemini) keys.gemini = sessionStorage.getItem('gemini_api_key') ?? '';
-  } catch {
-    // Keys remain usable in memory when the browser blocks session storage.
-  }
-  return keys;
 };
 
 // Standard mode matches local keywords without calling an external API.
@@ -179,7 +165,7 @@ export default function App() {
   const [step, setStep] = useState(0);
   const [mode, setMode] = useState<Mode>('standard');
   const [provider, setProvider] = useState<AIProvider>('gemini');
-  const [apiKeys, setApiKeys] = useState<Record<AIProvider, string>>(loadApiKeys);
+  const [apiKeys, setApiKeys] = useState<Record<AIProvider, string>>(initializeApiKeys);
   const [inputs, setInputs] = useState<string[]>([]);
   const [currentInput, setCurrentInput] = useState('');
   const [aiResults, setAiResults] = useState<SkillCategory[]>([]);
@@ -190,19 +176,11 @@ export default function App() {
   const selectedProvider = getAIProvider(provider);
   const apiKey = apiKeys[provider];
 
-  const saveApiKey = (key: string) => {
+  const updateApiKey = (key: string) => {
     setApiKeys(current => ({ ...current, [provider]: key }));
-    try {
-      const storageKey = `${API_KEY_STORAGE_PREFIX}${provider}`;
-      if (key) sessionStorage.setItem(storageKey, key);
-      else sessionStorage.removeItem(storageKey);
-      if (provider === 'gemini') sessionStorage.removeItem('gemini_api_key');
-    } catch {
-      // A blocked session store does not prevent use of the current in-memory key.
-    }
   };
 
-  const clearApiKey = () => saveApiKey('');
+  const clearApiKey = () => updateApiKey('');
 
   const addInput = () => {
     if (isProcessing || !currentInput.trim()) return;
@@ -329,7 +307,7 @@ export default function App() {
                           id="ai-api-key"
                           type="password" 
                           value={apiKey}
-                          onChange={(e) => saveApiKey(e.target.value)}
+                          onChange={(e) => updateApiKey(e.target.value)}
                           placeholder="選択した事業者のAPIキーを入力"
                           autoComplete="off"
                           spellCheck={false}
@@ -346,9 +324,9 @@ export default function App() {
                           </button>
                         )}
                       </div>
-                      {/* 共用PC向けの注意書き */}
+                      {/* Explain the in-memory credential lifetime to users. */}
                       <p className="text-[10px] text-red-500 font-bold flex items-center gap-1 ml-1">
-                        ⚠️ キーはサービス別に一時保存されます。共用PCでは使用した各サービスのキーを削除してください。
+                        ⚠️ キーはこのページのメモリ内だけに保持します。利用後はタブを閉じてください。
                       </p>
                     </div>
 

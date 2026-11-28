@@ -13,6 +13,25 @@ async function api() {
   assert.ok(existsSync(modulePath), 'Three-provider JSON transport has not been implemented');
   return import(pathToFileURL(modulePath).href);
 }
+
+test('initializing API keys clears legacy browser storage without loading credentials', async () => {
+  const stored = new Map([
+    ['gov_pm_api_key_openai', 'old-openai-key'],
+    ['gov_pm_api_key_gemini', 'old-gemini-key'],
+    ['gov_pm_api_key_anthropic', 'old-anthropic-key'],
+    ['gemini_api_key', 'older-gemini-key'],
+    ['unrelated_setting', 'keep-me'],
+  ]);
+  const storage = {
+    getItem() { throw new Error('Credentials must not be loaded from browser storage'); },
+    setItem() { throw new Error('Credentials must not be saved to browser storage'); },
+    removeItem(key) { stored.delete(key); },
+  };
+  const { initializeApiKeys } = await import('../src/apiKeys.ts');
+
+  assert.deepEqual(initializeApiKeys(storage), { openai: '', gemini: '', anthropic: '' });
+  assert.deepEqual([...stored], [['unrelated_setting', 'keep-me']]);
+});
 const payload = {
   openai: { status: 'completed', output: [{ type: 'reasoning', summary: [] }, { type: 'message', content: [{ type: 'output_text', text: '{"label":"日程管理"}' }] }] },
   gemini: { candidates: [{ finishReason: 'STOP', content: { parts: [{ thought: true, text: 'not JSON reasoning' }, { text: '{"label":"日程管理"}' }] } }] },

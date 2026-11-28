@@ -63,7 +63,7 @@ For a repository configured to publish with the `gh-pages` package, `npm run dep
 
 This is a browser-only BYOK app without a backend or a shared API proxy. In AI Mode, task text and the **selected provider's own key** go directly from your browser to that provider's official API. Switching providers does not copy or send another provider's key. The app developer's server does not receive these requests. The selected provider applies its own data retention and API terms.
 
-Keys are stored separately for each provider in this tab's `sessionStorage` and survive page reloads for that session. They are not embedded in the source or build. Use the trash button to clear the selected provider's key from both app memory and session storage. On shared computers, switch to every provider you used and clear its key. If browser storage is unavailable, entered keys remain in app memory for the current page only.
+Keys are kept separately for each provider in this page's memory only. They are not embedded in the source or build, and a reload clears them. Use the trash button to clear the selected provider's key from app memory. Close the tab after use, especially on shared computers. On first load, this version removes keys that older versions saved in this tab's `sessionStorage`; closing any other tabs running an older version clears their session storage.
 
 Claude requests use the explicit `anthropic-dangerous-direct-browser-access: true` header required for direct browser access. This enables users to supply their own key in their own browser; it does not make an embedded or shared secret safe. Do not place a personal key in public source, a build-time environment variable, a published bundle, or a publicly accessible proxy.
 
@@ -144,7 +144,7 @@ npm run preview
 
 バックエンドや共用 API プロキシを持たない、ブラウザ上の BYOK アプリです。AI モードでは、入力した業務内容と**選択中のサービス専用の API キー**を、ブラウザからそのサービスの公式 API へ直接送信します。サービスを切り替えても、別サービスのキーを流用・送信しません。開発者のサーバーは経由せず、送信先サービスのデータ保持条件と API 利用条件が適用されます。
 
-API キーはサービス別に、このタブの `sessionStorage` に一時保存され、同じセッション内の再読み込み後も使用できます。ソースや公開ビルドには埋め込みません。ゴミ箱ボタンで、選択中のキーを画面のメモリとストレージから削除できます。共用 PC では、利用したサービスにそれぞれ切り替えてキーを削除してください。ブラウザのストレージが利用できない場合、入力したキーは現在のページのメモリにのみ保持します。
+API キーはサービス別に、このページのメモリ内だけに保持します。ソースや公開ビルドには埋め込まず、再読み込みすると消去されます。ゴミ箱ボタンで選択中のキーをメモリから削除できます。特に共用 PC では、利用後にタブを閉じてください。初回表示時には、旧版がこのタブの `sessionStorage` に保存したキーを削除します。旧版を開いたままの別タブも閉じてください。
 
 Claude への直接送信では、ブラウザからの API 利用を明示する `anthropic-dangerous-direct-browser-access: true` ヘッダーを使用します。これは利用者自身のブラウザで自分のキーを使うための設定です。埋め込んだ共用キーを保護する機能ではありません。個人のキーを公開ソース、ビルド時の環境変数、公開ファイル、誰でも使えるプロキシに置かないでください。
 
